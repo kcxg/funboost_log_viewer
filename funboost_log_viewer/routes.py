@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 import datetime
 import json
+import logging
 import os
 import time
 
@@ -11,11 +12,24 @@ from .service import (
     _is_sensitive, _is_subpath, _validate_file, _validate_folder_access,
     _decode_line, _strip_ansi, _parse_log_time, _parse_dt,
     _bisect_log_offset, _read_log_lines_range, _read_log_tail, _grep_fast,
-    _format_size, _MAX_SCAN_BYTES
+    _format_size
 )
 from .web_helper import LOG_STREAM_MAX_SECONDS
 
 log_bp = Blueprint('log_viewer', __name__)
+logger = logging.getLogger(__name__)
+
+
+def _safe_int(value, default, min_val=0, max_val=None):
+    """安全地将请求参数转为整数，带边界校验"""
+    try:
+        v = int(value)
+        v = max(min_val, v)
+        if max_val is not None:
+            v = min(max_val, v)
+        return v
+    except (ValueError, TypeError):
+        return default
 
 
 @log_bp.route('/logview/folders', methods=['GET'])
@@ -38,12 +52,14 @@ def add_folder():
     if not os.path.isabs(path):
         return jsonify({'succ': False, 'msg': '请输入绝对路径'})
     if _is_sensitive(path):
+        logger.warning(f"尝试添加敏感目录: {path}")
         return jsonify({'succ': False, 'msg': '不允许添加系统敏感目录'})
     if not os.path.isdir(path):
         return jsonify({'succ': False, 'msg': f'目录不存在: {path}'})
 
     config = ConfigManager()
     config.add_folder(path)
+    logger.info(f"添加日志目录: {path}")
     return jsonify({'succ': True, 'msg': '添加成功'})
 
 
@@ -62,8 +78,8 @@ def list_files():
     search = request.args.get('search', '').strip()
     sort_by = request.args.get('sort', 'mtime')
     sort_order = request.args.get('order', 'desc')
-    offset = int(request.args.get('offset', 0))
-    limit = int(request.args.get('limit', 100))
+    offset = _safe_int(request.args.get('offset'), 0, min_val=0)
+    limit = _safe_int(request.args.get('limit'), 100, min_val=1, max_val=1000)
 
     if not folder:
         return jsonify({'succ': False, 'msg': '请指定文件夹路径'})
@@ -129,7 +145,7 @@ def read_content():
     keyword = request.args.get('keyword', '').strip()
     time_start = request.args.get('time_start', '').strip()
     time_end = request.args.get('time_end', '').strip()
-    max_lines = int(request.args.get('lines', 200))
+    max_lines = _safe_int(request.args.get('lines'), 200, min_val=1, max_val=50000)
 
     if not filepath:
         return jsonify({'succ': False, 'msg': '请指定文件路径'})

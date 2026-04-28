@@ -1,10 +1,11 @@
 {
     "authorized_folders": [
-        "/var/log"
+        "/var/log",
+        "/tmp"
     ],
     "stream_max_seconds": 300,
     "max_scan_bytes": 52428800,
     "host": "0.0.0.0",
     "port": 5999,
-    "secret_key": "change-me-in-production"
+    "secret_key": "dkfjqepofdksdjfpdcnxcn24dkfs2"
 }
