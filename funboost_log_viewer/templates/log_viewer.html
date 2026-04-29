@@ -425,7 +425,7 @@ mark { background: rgba(251,191,36,0.35); color: #fff; border-radius: 2px; paddi
             <button class="btn-tb" onclick="doSearch()"><i class="fa fa-search"></i> 查询</button>
             <div class="tb-spacer"></div>
             <button class="btn-tb btn-outline" id="btnStream" onclick="toggleStream()"><i class="fa fa-play"></i> 实时</button>
-            <button class="btn-tb btn-outline" onclick="doSearch()" title="刷新"><i class="fa fa-refresh"></i></button>
+            <button class="btn-tb btn-outline" onclick="doSearch()" title="重新加载当前筛选条件"><i class="fa fa-refresh"></i> 刷新</button>
         </div>
 
         <div class="lv-quick-times">
@@ -477,6 +477,7 @@ var streamAutoStopTimer = null;
 var LOG_STREAM_MAX_MS = 300 * 1000;
 var LOG_STREAM_MAX_MIN = Math.max(1, Math.floor(LOG_STREAM_MAX_MS / 60000));
 var pendingOpenAutoStream = false;
+var _searchXHR = null;        // 当前查询请求，用于取消上一次
 var searchKeyword = '';
 var currentQuickTime = 'all';
 var fileOffset = 0;
@@ -824,6 +825,10 @@ function getLogViewTimeParams() {
 
 function doSearch() {
     if (!currentFile) { showToast('请先选择一个日志文件', 'info'); return; }
+    // 查询/刷新前先停止实时流，防止 SSE 继续推送导致数据混乱
+    if (isStreaming) stopStream();
+    // 取消上一次未完成的请求，防止并发乱序
+    if (_searchXHR) { _searchXHR.abort(); _searchXHR = null; }
     searchKeyword = $.trim($('#kwInput').val());
     var tp = getLogViewTimeParams();
     var params = {
@@ -836,7 +841,8 @@ function doSearch() {
     $('#noMatchHint').remove();
     vscroll.clear();
     $('#statusText').text('正在加载…');
-    $.get('/logview/content', params, function(resp) {
+    _searchXHR = $.get('/logview/content', params, function(resp) {
+        _searchXHR = null;
         $('#logLoading').removeClass('show');
         var armStream = pendingOpenAutoStream;
         pendingOpenAutoStream = false;
@@ -851,7 +857,10 @@ function doSearch() {
         $('#statusText').text('已加载 ' + resp.total + ' 行');
         scrollToBottom();
         if (armStream) startStream();
-    }).fail(function() {
+    }).fail(function(xhr, status) {
+        _searchXHR = null;
+        // abort 不算失败，不提示
+        if (status === 'abort') return;
         pendingOpenAutoStream = false;
         $('#logLoading').removeClass('show');
         showToast('请求失败', 'error');
