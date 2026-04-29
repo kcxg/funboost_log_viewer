@@ -4,3 +4,4 @@ __pycache__/
 *.lock
 config.json.lock
 .DS_Store
+.workbuddy/
