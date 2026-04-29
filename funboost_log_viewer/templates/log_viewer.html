@@ -228,47 +228,60 @@ body {
     background: rgba(99,102,241,0.15); border-radius: 4px; padding: 1px 8px; font-size: 11px;
 }
 
-/* 日志内容区域：scroll 常驻竖条 + gutter，避免只能靠滚轮 */
+/* 日志内容区域：虚拟滚动容器 */
 .lv-log-area {
-    flex: 1; overflow-y: scroll; overflow-x: hidden;
+    flex: 1; overflow-y: auto; overflow-x: hidden;
     background: rgba(0,0,0,0.35); position: relative;
     scrollbar-gutter: stable;
     scrollbar-width: auto;
     scrollbar-color: rgba(148, 163, 184, 0.75) rgba(15, 23, 42, 0.75);
 }
 
-/* 左文件列表 + 右日志区：加宽滚动条，石板灰（非紫色）便于拖动 */
-.lv-file-list::-webkit-scrollbar,
-.lv-log-area::-webkit-scrollbar { width: 12px; }
-.lv-file-list::-webkit-scrollbar-track,
-.lv-log-area::-webkit-scrollbar-track {
+/* 虚拟滚动：撑高容器，让滚动条正确反映总行数 */
+.lv-vscroll-spacer {
+    width: 100%;
+    position: relative;
+}
+.lv-vscroll-content {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    will-change: transform;
+}
+
+/* 虚拟滚动的日志行 */
+.lv-vrow {
+    display: flex;
+    font-family: 'Consolas', 'Courier New', 'Microsoft YaHei', monospace;
+    font-size: 12.5px;
+    line-height: 1.65;
+    min-height: 22px;
+}
+.lv-vrow:hover { background: rgba(99,102,241,0.06); }
+.lv-vrow .ln-num {
+    width: 50px; min-width: 50px; text-align: right; padding: 0 10px 0 6px;
+    color: rgba(255,255,255,0.15); user-select: none;
+    font-size: 11px; vertical-align: top; border-right: 1px solid rgba(99,102,241,0.08);
+    flex-shrink: 0;
+}
+.lv-vrow .ln-text { padding: 0 12px; white-space: pre-wrap; word-break: break-all; flex: 1; min-width: 0; }
+
+/* 左文件列表：加宽滚动条，石板灰便于拖动 */
+.lv-file-list::-webkit-scrollbar { width: 12px; }
+.lv-file-list::-webkit-scrollbar-track {
     background: rgba(15, 23, 42, 0.85);
     border-radius: 6px;
 }
-.lv-file-list::-webkit-scrollbar-thumb,
-.lv-log-area::-webkit-scrollbar-thumb {
+.lv-file-list::-webkit-scrollbar-thumb {
     background: rgba(148, 163, 184, 0.55);
     border-radius: 6px;
     border: 2px solid rgba(15, 23, 42, 0.85);
     min-height: 48px;
 }
-.lv-file-list::-webkit-scrollbar-thumb:hover,
-.lv-log-area::-webkit-scrollbar-thumb:hover {
+.lv-file-list::-webkit-scrollbar-thumb:hover {
     background: rgba(203, 213, 225, 0.85);
 }
-
-.lv-log-table {
-    width: 100%; border-collapse: collapse;
-    font-family: 'Consolas', 'Courier New', 'Microsoft YaHei', monospace;
-    font-size: 12.5px; line-height: 1.65;
-}
-.lv-log-table tr:hover { background: rgba(99,102,241,0.06); }
-.lv-log-table .ln-num {
-    width: 50px; text-align: right; padding: 0 10px 0 6px;
-    color: rgba(255,255,255,0.15); user-select: none;
-    font-size: 11px; vertical-align: top; border-right: 1px solid rgba(99,102,241,0.08);
-}
-.lv-log-table .ln-text { padding: 0 12px; white-space: pre-wrap; word-break: break-all; }
 
 .ll-print    { color: #3b82f6; }
 .ll-debug    { color: #10b981; }
@@ -405,8 +418,8 @@ mark { background: rgba(251,191,36,0.35); color: #fff; border-radius: 2px; paddi
                     <option value="200" selected>200 行</option>
                     <option value="500">500 行</option>
                     <option value="1000">1000 行</option>
+                    <option value="2000">2000 行</option>
                     <option value="5000">5000 行</option>
-                    <option value="10000">10000 行</option>
                 </select>
             </div>
             <button class="btn-tb" onclick="doSearch()"><i class="fa fa-search"></i> 查询</button>
@@ -438,9 +451,9 @@ mark { background: rgba(251,191,36,0.35); color: #fff; border-radius: 2px; paddi
                 <i class="fa fa-file-text-o"></i>
                 <p>选择一个日志文件开始查看</p>
             </div>
-            <table class="lv-log-table" id="logTable" style="display:none;">
-                <tbody id="logBody"></tbody>
-            </table>
+            <div class="lv-vscroll-spacer" id="vscrollSpacer" style="display:none;">
+                <div class="lv-vscroll-content" id="vscrollContent"></div>
+            </div>
             <button class="btn-scroll-bottom" id="btnScrollBottom" onclick="scrollToBottom()"><i class="fa fa-arrow-down"></i></button>
         </div>
 
@@ -471,6 +484,131 @@ var fileLimit = 100;
 var currentSort = 'mtime';
 var currentOrder = 'desc';
 var fileTotalCount = 0;
+
+// ===================== 虚拟滚动核心 =====================
+var vscroll = {
+    lines: [],          // 所有日志行数据 [{text, cls, num}, ...]
+    rowHeight: 22,      // 每行高度（px），与 line-height + min-height 匹配
+    viewport: null,     // 滚动容器 DOM
+    spacer: null,       // 撑高容器 DOM
+    content: null,      // 可见行容器 DOM
+    lastStart: -1,      // 上次渲染的起始索引
+    lastEnd: -1,        // 上次渲染的结束索引
+    renderPending: false,
+    BUFFER: 15,         // 上下缓冲行数
+
+    init: function() {
+        this.viewport = document.getElementById('logArea');
+        this.spacer = document.getElementById('vscrollSpacer');
+        this.content = document.getElementById('vscrollContent');
+        var self = this;
+        this.viewport.addEventListener('scroll', function() { self._onScroll(); });
+        // 窗口大小变化时重新渲染
+        window.addEventListener('resize', function() { self._invalidate(); });
+    },
+
+    /** 设置数据并渲染 */
+    setLines: function(lines) {
+        this.lines = lines;
+        this.lastStart = -1;
+        this.lastEnd = -1;
+        if (lines.length === 0) {
+            this.spacer.style.display = 'none';
+            this.content.innerHTML = '';
+            return;
+        }
+        this.spacer.style.display = 'block';
+        this.spacer.style.height = (lines.length * this.rowHeight) + 'px';
+        this._render(true);
+    },
+
+    /** 追加单行（SSE 实时推送用） */
+    appendLine: function(text, cls, num) {
+        this.lines.push({text: text, cls: cls, num: num});
+        this.spacer.style.height = (this.lines.length * this.rowHeight) + 'px';
+        // 如果滚动到底部，自动跟随
+        var atBottom = this.viewport.scrollHeight - this.viewport.scrollTop - this.viewport.clientHeight < 80;
+        if (atBottom) {
+            this.viewport.scrollTop = this.viewport.scrollHeight;
+        }
+        this._render(false);
+    },
+
+    /** 清空 */
+    clear: function() {
+        this.lines = [];
+        this.lastStart = -1;
+        this.lastEnd = -1;
+        this.spacer.style.display = 'none';
+        this.content.innerHTML = '';
+    },
+
+    /** 获取当前显示行数 */
+    getLineCount: function() {
+        return this.lines.length;
+    },
+
+    /** 滚动到底部 */
+    scrollToBottom: function() {
+        this.viewport.scrollTop = this.viewport.scrollHeight;
+    },
+
+    /** 是否在底部附近 */
+    isNearBottom: function() {
+        return this.viewport.scrollHeight - this.viewport.scrollTop - this.viewport.clientHeight < 200;
+    },
+
+    _onScroll: function() {
+        var self = this;
+        if (!self.renderPending) {
+            self.renderPending = true;
+            requestAnimationFrame(function() {
+                self._render(false);
+                self.renderPending = false;
+            });
+        }
+    },
+
+    _invalidate: function() {
+        this.lastStart = -1;
+        this.lastEnd = -1;
+        this._render(false);
+    },
+
+    _render: function(force) {
+        if (this.lines.length === 0) return;
+
+        var scrollTop = this.viewport.scrollTop;
+        var viewHeight = this.viewport.clientHeight;
+        var totalHeight = this.lines.length * this.rowHeight;
+
+        // 计算可见范围
+        var start = Math.max(0, Math.floor(scrollTop / this.rowHeight) - this.BUFFER);
+        var end = Math.min(this.lines.length, Math.ceil((scrollTop + viewHeight) / this.rowHeight) + this.BUFFER);
+
+        // 没变化就不重绘（除非强制）
+        if (!force && start === this.lastStart && end === this.lastEnd) return;
+
+        this.lastStart = start;
+        this.lastEnd = end;
+
+        // 用 DocumentFragment 批量构建 DOM
+        var frag = document.createDocumentFragment();
+        for (var i = start; i < end; i++) {
+            var line = this.lines[i];
+            if (!line) continue;
+            var div = document.createElement('div');
+            div.className = 'lv-vrow';
+            div.innerHTML = '<span class="ln-num">' + (line.num) + '</span><span class="ln-text ' + line.cls + '">' + line.html + '</span>';
+            frag.appendChild(div);
+        }
+
+        // 定位可见区域
+        this.content.style.transform = 'translateY(' + (start * this.rowHeight) + 'px)';
+        this.content.innerHTML = '';
+        this.content.appendChild(frag);
+    }
+};
 
 // ===================== Toast =====================
 function showToast(msg, type) {
@@ -695,7 +833,8 @@ function doSearch() {
     };
     $('#logLoading').addClass('show');
     $('#logPlaceholder').hide();
-    $('#logTable').show();
+    $('#noMatchHint').remove();
+    vscroll.clear();
     $('#statusText').text('正在加载…');
     $.get('/logview/content', params, function(resp) {
         $('#logLoading').removeClass('show');
@@ -721,20 +860,27 @@ function doSearch() {
 }
 
 function renderLines(lines) {
-    var $body = $('#logBody').empty();
     if (!lines || lines.length === 0) {
-        $body.append('<tr><td colspan="2" style="text-align:center;color:rgba(255,255,255,0.2);padding:40px;">无匹配日志</td></tr>');
+        vscroll.setLines([]);
+        $('#logPlaceholder').hide();
+        $('#vscrollSpacer').before(
+            '<div id="noMatchHint" style="text-align:center;color:rgba(255,255,255,0.2);padding:40px;">无匹配日志</div>'
+        );
         return;
     }
-    var html = '';
+    $('#noMatchHint').remove();
+    $('#logPlaceholder').hide();
+
+    // 预处理所有行：计算 CSS 类和 HTML，避免滚动时重复计算
+    var processed = new Array(lines.length);
     for (var i = 0; i < lines.length; i++) {
         var raw = lines[i];
         var cls = detectLevel(raw);
         var escaped = escHtml(raw);
         if (searchKeyword) escaped = highlightKw(escaped, searchKeyword);
-        html += '<tr><td class="ln-num">' + (i + 1) + '</td><td class="ln-text ' + cls + '">' + escaped + '</td></tr>';
+        processed[i] = {text: raw, cls: cls, num: i + 1, html: escaped};
     }
-    $body.append(html);
+    vscroll.setLines(processed);
 }
 
 function detectLevel(line) {
@@ -789,7 +935,7 @@ function startStream() {
                 if (data.msg) showToast(data.msg, 'info');
                 return;
             }
-            if (data.event === 'truncated') { $('#logBody').empty(); streamLineNum = 0; showToast('文件已被截断/轮转', 'info'); return; }
+            if (data.event === 'truncated') { vscroll.clear(); streamLineNum = 0; showToast('文件已被截断/轮转', 'info'); return; }
             if (data.line !== undefined) appendLine(data.line);
         } catch(ex) {}
     };
@@ -806,24 +952,33 @@ function stopStream() {
     isStreaming = false;
     $('#btnStream').html('<i class="fa fa-play"></i> 实时').addClass('btn-outline').removeClass('btn-stream-on');
     $('#streamStatusBox').hide();
-    if (currentFile) { $('#statusText').text('已加载 ' + $('#logBody tr').length + ' 行'); }
+    if (currentFile) { $('#statusText').text('已加载 ' + vscroll.getLineCount() + ' 行'); }
 }
 
 function appendLine(text) {
     streamLineNum++;
     var cls = detectLevel(text);
-    var escaped = escHtml(text);
     if (searchKeyword) {
         if (text.toLowerCase().indexOf(searchKeyword.toLowerCase()) === -1) return;
-        escaped = highlightKw(escaped, searchKeyword);
     }
-    $('#logBody').append('<tr><td class="ln-num">' + streamLineNum + '</td><td class="ln-text ' + cls + '">' + escaped + '</td></tr>');
+    var escaped = escHtml(text);
+    if (searchKeyword) escaped = highlightKw(escaped, searchKeyword);
+
+    vscroll.appendLine(text, cls, streamLineNum);
+
+    // 限制最大行数，防止内存无限增长
     var maxRows = parseInt($('#selLines').val()) * 2;
-    var $rows = $('#logBody tr');
-    if ($rows.length > maxRows) $rows.slice(0, $rows.length - maxRows).remove();
-    var area = document.getElementById('logArea');
-    if (area.scrollHeight - area.scrollTop - area.clientHeight < 100) scrollToBottom();
-    $('#fbTotal').text('显示 ' + $('#logBody tr').length + ' 行');
+    if (vscroll.getLineCount() > maxRows) {
+        vscroll.lines.splice(0, vscroll.lines.length - maxRows);
+        // 重新计算行号
+        for (var i = 0; i < vscroll.lines.length; i++) {
+            vscroll.lines[i].num = i + 1;
+        }
+        vscroll.spacer.style.height = (vscroll.lines.length * vscroll.rowHeight) + 'px';
+        vscroll._invalidate();
+    }
+
+    $('#fbTotal').text('显示 ' + vscroll.getLineCount() + ' 行');
 }
 
 // ===================== 快捷时间 =====================
@@ -856,10 +1011,10 @@ function formatDTLocal(d) {
 }
 
 // ===================== 滚动控制 =====================
-function scrollToBottom() { var a = document.getElementById('logArea'); a.scrollTop = a.scrollHeight; }
+function scrollToBottom() { vscroll.scrollToBottom(); }
 
 $('#logArea').on('scroll', function() {
-    var far = this.scrollHeight - this.scrollTop - this.clientHeight > 200;
+    var far = !vscroll.isNearBottom();
     $('#btnScrollBottom').css('display', far ? 'flex' : 'none');
 });
 
@@ -881,6 +1036,9 @@ $('#logArea').on('scroll', function() {
 
 // ===================== 初始化 =====================
 $(document).ready(function() {
+    // 初始化虚拟滚动
+    vscroll.init();
+
     // select2 初始化
     $('#folderSelect').select2({ placeholder: '选择或搜索文件夹', allowClear: true, width: '100%' });
     $('#folderSelect').on('select2:select', function() {

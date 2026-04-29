@@ -96,28 +96,32 @@ def list_files():
     search_lower = search.lower() if search else ''
     entries = []
     try:
-        for name in os.listdir(real_folder):
-            full_path = os.path.join(real_folder, name)
-            if search_lower and search_lower not in name.lower():
-                continue
-            try:
-                stat = os.stat(full_path)
-                is_dir = os.path.isdir(full_path)
-                ext = os.path.splitext(name)[1].lower() if not is_dir else ''
-                entries.append({
-                    'name': name,
-                    'path': full_path,
-                    'is_dir': is_dir,
-                    'size': stat.st_size if not is_dir else 0,
-                    'size_str': _format_size(stat.st_size) if not is_dir else '-',
-                    'mtime': stat.st_mtime,
-                    'mtime_str': datetime.datetime.fromtimestamp(stat.st_mtime).strftime('%Y-%m-%d %H:%M:%S'),
-                    'ctime': stat.st_ctime,
-                    'ctime_str': datetime.datetime.fromtimestamp(stat.st_ctime).strftime('%Y-%m-%d %H:%M:%S'),
-                    'ext': ext,
-                })
-            except OSError:
-                continue
+        # 使用 os.scandir 替代 os.listdir + os.stat
+        # 优势: DirEntry 自带 stat 缓存，无需额外系统调用
+        #       在大目录(万级文件)中性能提升 2-5 倍
+        with os.scandir(real_folder) as it:
+            for entry in it:
+                name = entry.name
+                if search_lower and search_lower not in name.lower():
+                    continue
+                try:
+                    stat = entry.stat()
+                    is_dir = entry.is_dir(follow_symlinks=False)
+                    ext = os.path.splitext(name)[1].lower() if not is_dir else ''
+                    entries.append({
+                        'name': name,
+                        'path': entry.path,
+                        'is_dir': is_dir,
+                        'size': stat.st_size if not is_dir else 0,
+                        'size_str': _format_size(stat.st_size) if not is_dir else '-',
+                        'mtime': stat.st_mtime,
+                        'mtime_str': datetime.datetime.fromtimestamp(stat.st_mtime).strftime('%Y-%m-%d %H:%M:%S'),
+                        'ctime': stat.st_ctime,
+                        'ctime_str': datetime.datetime.fromtimestamp(stat.st_ctime).strftime('%Y-%m-%d %H:%M:%S'),
+                        'ext': ext,
+                    })
+                except OSError:
+                    continue
     except PermissionError:
         return jsonify({'succ': False, 'msg': '无权限读取该目录'})
 
@@ -145,7 +149,7 @@ def read_content():
     keyword = request.args.get('keyword', '').strip()
     time_start = request.args.get('time_start', '').strip()
     time_end = request.args.get('time_end', '').strip()
-    max_lines = _safe_int(request.args.get('lines'), 200, min_val=1, max_val=50000)
+    max_lines = _safe_int(request.args.get('lines'), 200, min_val=1, max_val=5000)
 
     if not filepath:
         return jsonify({'succ': False, 'msg': '请指定文件路径'})
@@ -266,13 +270,17 @@ def log_stream():
                     yield f'data: {json.dumps({"event": "truncated"})}\n\n'
 
                 if cur_size > last_pos:
-                    f.seek(last_pos)
-                    new_data = f.read(cur_size - last_pos)
-                    last_pos = cur_size
-                    for raw_line in new_data.split(b'\n'):
-                        if raw_line.strip():
-                            text = _strip_ansi(_decode_line(raw_line))
-                            yield f'data: {json.dumps({"line": text})}\n\n'
+                    # 分块读取，防止单次读取过大数据（日志爆发时可能几十MB）
+                    SSE_READ_CHUNK = 1024 * 1024  # 每次最多读 1MB
+                    while cur_size > last_pos:
+                        read_size = min(SSE_READ_CHUNK, cur_size - last_pos)
+                        f.seek(last_pos)
+                        new_data = f.read(read_size)
+                        last_pos += read_size
+                        for raw_line in new_data.split(b'\n'):
+                            if raw_line.strip():
+                                text = _strip_ansi(_decode_line(raw_line))
+                                yield f'data: {json.dumps({"line": text})}\n\n'
                     idle_ticks = 0
                 else:
                     idle_ticks += 1
