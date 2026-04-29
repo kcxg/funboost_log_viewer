@@ -1,92 +1,131 @@
-# funboost_log_viewer
+# Funboost Log Viewer
 
+从 [funboost](https://github.com/bfzshen/funboost) 分布式任务调度框架抽离的独立日志查看 Web 服务，提供实时日志查看、搜索和文件浏览功能。
 
+## 功能特性
 
-## Getting started
+- **多目录管理**：添加和管理多个日志目录
+- **文件浏览**：支持分页、排序（名称、大小、修改时间、创建时间）的文件列表
+- **日志搜索**：多行日志条目感知的关键词搜索
+- **时间过滤**：基于二分查找的时间范围过滤
+- **实时流**：SSE 实时日志推送（最长 5 分钟）
+- **ANSI 颜色去除**：清晰显示彩色终端输出
+- **安全防护**：路径遍历保护、敏感目录限制
+- **零外部依赖**：使用本地 JSON 文件存储配置
 
-To make it easy for you to get started with GitLab, here's a list of recommended next steps.
+## 快速开始
 
-Already a pro? Just edit this README.md and make it your own. Want to make it easy? [Use the template at the bottom](#editing-this-readme)!
+```bash
+# 安装依赖
+pip install -r requirements.txt
 
-## Add your files
+# 启动服务
+python run.py
+```
 
-- [ ] [Create](https://docs.gitlab.com/ee/user/project/repository/web_editor.html#create-a-file) or [upload](https://docs.gitlab.com/ee/user/project/repository/web_editor.html#upload-a-file) files
-- [ ] [Add files using the command line](https://docs.gitlab.com/ee/gitlab-basics/add-file.html#add-a-file-using-the-command-line) or push an existing Git repository with the following command:
+访问 `http://localhost:5999/logview`
+
+## 配置说明
+
+编辑 `config.json` 自定义配置：
+
+```json
+{
+    "authorized_folders": [],
+    "stream_max_seconds": 300,
+    "max_scan_bytes": 52428800,
+    "host": "0.0.0.0",
+    "port": 5999,
+    "secret_key": "change-me-in-production"
+}
+```
+
+| 配置项 | 说明 | 默认值 |
+|--------|------|--------|
+| `authorized_folders` | 允许访问的日志目录列表 | `[]` |
+| `stream_max_seconds` | SSE 实时流最大持续时间 | `300` |
+| `max_scan_bytes` | 搜索时最大扫描字节数 | `50MB` |
+| `host` | 服务绑定地址 | `0.0.0.0` |
+| `port` | 服务端口 | `5999` |
+
+## API 接口
+
+| 接口 | 方法 | 说明 |
+|------|------|------|
+| `/logview` | GET | Web 界面 |
+| `/logview/folders` | GET | 获取已授权目录列表 |
+| `/logview/folders/add` | POST | 添加日志目录 |
+| `/logview/folders/remove` | POST | 移除目录 |
+| `/logview/files` | GET | 浏览目录下的文件 |
+| `/logview/content` | GET | 读取日志内容 |
+| `/logview/stream` | GET | SSE 实时日志流 |
+| `/logview/file_info` | GET | 获取文件元信息 |
+
+### 使用示例
+
+```bash
+# 添加日志目录
+curl -X POST http://localhost:5999/logview/folders/add \
+  -H "Content-Type: application/json" \
+  -d '{"path": "/var/log"}'
+
+# 浏览文件
+curl "http://localhost:5999/logview/files?folder=/var/log"
+
+# 搜索日志
+curl "http://localhost:5999/logview/content?file=/var/log/syslog&keyword=error&lines=100"
+```
+
+## 项目结构
 
 ```
-cd existing_repo
-git remote add origin http://newgitlab.hecom.cn/devops1/funboost_log_viewer.git
-git branch -M master
-git push -uf origin master
+funboost_log_viewer/
+├── run.py                      # 应用入口
+├── config.json                 # 配置文件
+├── requirements.txt            # 依赖
+└── funboost_log_viewer/
+    ├── __init__.py             # Flask 应用工厂
+    ├── config.py               # 配置管理器（JSON 存储）
+    ├── routes.py               # API 路由
+    ├── service.py              # 核心业务逻辑
+    ├── web_helper.py           # 常量定义
+    ├── templates/
+    │   └── log_viewer.html     # Web 前端
+    └── static/                  # 静态资源（软链接）
 ```
 
-## Integrate with your tools
+## 日志格式要求
 
-- [ ] [Set up project integrations](http://newgitlab.hecom.cn/devops1/funboost_log_viewer/-/settings/integrations)
+日志解析依赖时间戳识别，支持以下格式：
 
-## Collaborate with your team
+| 格式 | 示例 |
+|------|------|
+| `YYYY-MM-DD HH:mm:ss` | 2026-04-27 17:30:00 |
+| `YYYY-MM-DD HH:mm` | 2026-04-27 17:30 |
+| `YYYY-MM-DD HH` | 2026-04-27 17 |
+| `YYYY-MM-DD` | 2026-04-27 |
+| ISO 格式 (`T` 分隔) | 2026-04-27T17:30:00 |
+| 斜杠分隔 | 2026/04/27 17:30:00 |
 
-- [ ] [Invite team members and collaborators](https://docs.gitlab.com/ee/user/project/members/)
-- [ ] [Create a new merge request](https://docs.gitlab.com/ee/user/project/merge_requests/creating_merge_requests.html)
-- [ ] [Automatically close issues from merge requests](https://docs.gitlab.com/ee/user/project/issues/managing_issues.html#closing-issues-automatically)
-- [ ] [Enable merge request approvals](https://docs.gitlab.com/ee/user/project/merge_requests/approvals/)
-- [ ] [Automatically merge when pipeline succeeds](https://docs.gitlab.com/ee/user/project/merge_requests/merge_when_pipeline_succeeds.html)
+**注意**：多行日志条目需以时间戳开头才能被正确识别。
 
-## Test and Deploy
+### 功能与时间戳要求
 
-Use the built-in continuous integration in GitLab.
+| 功能 | 时间戳要求 |
+|------|-----------|
+| 文件浏览 | 无 |
+| 尾部读取 | 无 |
+| 关键词搜索 | 无 |
+| 时间范围过滤 | 必须 |
+| 二分查找优化 | 必须 |
 
-- [ ] [Get started with GitLab CI/CD](https://docs.gitlab.com/ee/ci/quick_start/index.html)
-- [ ] [Analyze your code for known vulnerabilities with Static Application Security Testing(SAST)](https://docs.gitlab.com/ee/user/application_security/sast/)
-- [ ] [Deploy to Kubernetes, Amazon EC2, or Amazon ECS using Auto Deploy](https://docs.gitlab.com/ee/topics/autodevops/requirements.html)
-- [ ] [Use pull-based deployments for improved Kubernetes management](https://docs.gitlab.com/ee/user/clusters/agent/)
-- [ ] [Set up protected environments](https://docs.gitlab.com/ee/ci/environments/protected_environments.html)
+如日志无标准时间戳，时间过滤会失效，改为扫描整个文件。
 
-***
+## 环境要求
 
-# Editing this README
+- Python 3.8+
+- Flask >= 2.0
 
-When you're ready to make this README your own, just edit this file and use the handy template below (or feel free to structure it however you want - this is just a starting point!).  Thank you to [makeareadme.com](https://www.makeareadme.com/) for this template.
+## 开源协议
 
-## Suggestions for a good README
-Every project is different, so consider which of these sections apply to yours. The sections used in the template are suggestions for most open source projects. Also keep in mind that while a README can be too long and detailed, too long is better than too short. If you think your README is too long, consider utilizing another form of documentation rather than cutting out information.
-
-## Name
-Choose a self-explaining name for your project.
-
-## Description
-Let people know what your project can do specifically. Provide context and add a link to any reference visitors might be unfamiliar with. A list of Features or a Background subsection can also be added here. If there are alternatives to your project, this is a good place to list differentiating factors.
-
-## Badges
-On some READMEs, you may see small images that convey metadata, such as whether or not all the tests are passing for the project. You can use Shields to add some to your README. Many services also have instructions for adding a badge.
-
-## Visuals
-Depending on what you are making, it can be a good idea to include screenshots or even a video (you'll frequently see GIFs rather than actual videos). Tools like ttygif can help, but check out Asciinema for a more sophisticated method.
-
-## Installation
-Within a particular ecosystem, there may be a common way of installing things, such as using Yarn, NuGet, or Homebrew. However, consider the possibility that whoever is reading your README is a novice and would like more guidance. Listing specific steps helps remove ambiguity and gets people to using your project as quickly as possible. If it only runs in a specific context like a particular programming language version or operating system or has dependencies that have to be installed manually, also add a Requirements subsection.
-
-## Usage
-Use examples liberally, and show the expected output if you can. It's helpful to have inline the smallest example of usage that you can demonstrate, while providing links to more sophisticated examples if they are too long to reasonably include in the README.
-
-## Support
-Tell people where they can go to for help. It can be any combination of an issue tracker, a chat room, an email address, etc.
-
-## Roadmap
-If you have ideas for releases in the future, it is a good idea to list them in the README.
-
-## Contributing
-State if you are open to contributions and what your requirements are for accepting them.
-
-For people who want to make changes to your project, it's helpful to have some documentation on how to get started. Perhaps there is a script that they should run or some environment variables that they need to set. Make these steps explicit. These instructions could also be useful to your future self.
-
-You can also document commands to lint the code or run tests. These steps help to ensure high code quality and reduce the likelihood that the changes inadvertently break something. Having instructions for running tests is especially helpful if it requires external setup, such as starting a Selenium server for testing in a browser.
-
-## Authors and acknowledgment
-Show your appreciation to those who have contributed to the project.
-
-## License
-For open source projects, say how it is licensed.
-
-## Project status
-If you have run out of energy or time for your project, put a note at the top of the README saying that development has slowed down or stopped completely. Someone may choose to fork your project or volunteer to step in as a maintainer or owner, allowing your project to keep going. You can also make an explicit request for maintainers.
+与 [funboost](https://github.com/bfzshen/funboost) 相同。
